@@ -21,33 +21,35 @@ final class CertificateSHAFingerprintTrustEvaluator: ServerTrustEvaluating {
         SecTrustEvaluate(trust, &result)
         
         let isServerTrusted = (result == .unspecified || result == .proceed)
-        guard isServerTrusted, let certificate = SecTrustGetCertificateAtIndex(trust, 0) else {
+        guard isServerTrusted else {
             throw AFError.serverTrustEvaluationFailed(
                 reason: .trustEvaluationFailed(error: nil)
             )
         }
         
-        let serverCertData = SecCertificateCopyData(certificate) as Data
-        var serverCertSha = serverCertData.sha256().toHexString()
-        
-        if(type == "SHA1"){
-            serverCertSha = serverCertData.sha1().toHexString()
-        }
-        
-        var isSecure = false
         let fps = self.pinnedFingerprints.compactMap { (val) -> String? in
             val.replacingOccurrences(of: " ", with: "")
         }
         
-        isSecure = fps.contains(where: { (value) -> Bool in
-            value.caseInsensitiveCompare(serverCertSha) == .orderedSame
-        })
+        let certCount = SecTrustGetCertificateCount(trust)
         
-        if !isSecure {
-            throw AFError.serverTrustEvaluationFailed(
-                reason: .noCertificatesFound
-            )
+        for i in 0..<certCount {
+            guard let certificate = SecTrustGetCertificateAtIndex(trust, i) else { continue }
+            let certData = SecCertificateCopyData(certificate) as Data
+            var certHash = certData.sha256().toHexString()
+            
+            if type == "SHA1" {
+                certHash = certData.sha1().toHexString()
+            }
+            
+            if fps.contains(where: { $0.caseInsensitiveCompare(certHash) == .orderedSame }) {
+                return
+            }
         }
+        
+        throw AFError.serverTrustEvaluationFailed(
+            reason: .noCertificatesFound
+        )
         
     }
 }

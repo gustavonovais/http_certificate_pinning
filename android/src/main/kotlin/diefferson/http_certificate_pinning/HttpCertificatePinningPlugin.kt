@@ -95,23 +95,24 @@ public class HttpCertificatePinningPlugin : FlutterPlugin, MethodCallHandler {
 
 
   private fun checkConnexion(serverURL: String, allowedFingerprints: List<String>, httpHeaderArgs: Map<String, String>, timeout: Int, type: String): Boolean {
-    val sha: String = this.getFingerprint(serverURL, timeout, httpHeaderArgs, type)
-    return allowedFingerprints.map { fp -> fp.uppercase().replace("\\s".toRegex(), "") }.contains(sha)
-  }
+    val normalizedFingerprints = allowedFingerprints.map { fp -> fp.uppercase().replace("\\s".toRegex(), "") }
 
-  @Throws(IOException::class, NoSuchAlgorithmException::class, CertificateException::class, CertificateEncodingException::class, SocketTimeoutException::class)
-  private fun getFingerprint(httpsURL: String, connectTimeout: Int, httpHeaderArgs: Map<String, String>, type: String): String {
-
-    val url = URL(httpsURL)
+    val url = URL(serverURL)
     val httpClient: HttpsURLConnection = url.openConnection() as HttpsURLConnection
-    if (connectTimeout > 0)
-      httpClient.connectTimeout = connectTimeout * 1000
+    if (timeout > 0)
+      httpClient.connectTimeout = timeout * 1000
     httpHeaderArgs.forEach { (key, value) -> httpClient.setRequestProperty(key, value) }
 
     httpClient.connect()
 
-    val cert: Certificate = httpClient.serverCertificates[0] as Certificate
-    return this.hashString(type, cert.encoded)
+    for (cert in httpClient.serverCertificates) {
+      val hash = this.hashString(type, cert.encoded)
+      if (normalizedFingerprints.contains(hash)) {
+        return true
+      }
+    }
+
+    return false
   }
 
   private fun hashString(type: String, input: ByteArray) =

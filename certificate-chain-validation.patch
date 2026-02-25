@@ -1,0 +1,117 @@
+From a0c319496e533c671eaed2eeb8e32d4afdd874c0 Mon Sep 17 00:00:00 2001
+From: Devin AI <158243242+devin-ai-integration[bot]@users.noreply.github.com>
+Date: Wed, 25 Feb 2026 18:16:47 +0000
+Subject: [PATCH] feat: iterate entire certificate chain for fingerprint
+ validation
+
+Instead of only checking the leaf certificate (index 0), iterate
+through all certificates in the chain (leaf, intermediate, root).
+This enables pinning against intermediate or root CA certificates,
+which remain stable across leaf certificate rotations.
+
+Co-Authored-By: unknown <>
+---
+ .../HttpCertificatePinningPlugin.kt           | 23 +++++++------
+ ...rtificateSHAFingerprintTrustEvalator.swift | 34 ++++++++++---------
+ 2 files changed, 30 insertions(+), 27 deletions(-)
+
+diff --git a/android/src/main/kotlin/diefferson/http_certificate_pinning/HttpCertificatePinningPlugin.kt b/android/src/main/kotlin/diefferson/http_certificate_pinning/HttpCertificatePinningPlugin.kt
+index 76f060a..c7ce406 100644
+--- a/android/src/main/kotlin/diefferson/http_certificate_pinning/HttpCertificatePinningPlugin.kt
++++ b/android/src/main/kotlin/diefferson/http_certificate_pinning/HttpCertificatePinningPlugin.kt
+@@ -95,23 +95,24 @@ public class HttpCertificatePinningPlugin : FlutterPlugin, MethodCallHandler {
+ 
+ 
+   private fun checkConnexion(serverURL: String, allowedFingerprints: List<String>, httpHeaderArgs: Map<String, String>, timeout: Int, type: String): Boolean {
+-    val sha: String = this.getFingerprint(serverURL, timeout, httpHeaderArgs, type)
+-    return allowedFingerprints.map { fp -> fp.uppercase().replace("\\s".toRegex(), "") }.contains(sha)
+-  }
+-
+-  @Throws(IOException::class, NoSuchAlgorithmException::class, CertificateException::class, CertificateEncodingException::class, SocketTimeoutException::class)
+-  private fun getFingerprint(httpsURL: String, connectTimeout: Int, httpHeaderArgs: Map<String, String>, type: String): String {
++    val normalizedFingerprints = allowedFingerprints.map { fp -> fp.uppercase().replace("\\s".toRegex(), "") }
+ 
+-    val url = URL(httpsURL)
++    val url = URL(serverURL)
+     val httpClient: HttpsURLConnection = url.openConnection() as HttpsURLConnection
+-    if (connectTimeout > 0)
+-      httpClient.connectTimeout = connectTimeout * 1000
++    if (timeout > 0)
++      httpClient.connectTimeout = timeout * 1000
+     httpHeaderArgs.forEach { (key, value) -> httpClient.setRequestProperty(key, value) }
+ 
+     httpClient.connect()
+ 
+-    val cert: Certificate = httpClient.serverCertificates[0] as Certificate
+-    return this.hashString(type, cert.encoded)
++    for (cert in httpClient.serverCertificates) {
++      val hash = this.hashString(type, cert.encoded)
++      if (normalizedFingerprints.contains(hash)) {
++        return true
++      }
++    }
++
++    return false
+   }
+ 
+   private fun hashString(type: String, input: ByteArray) =
+diff --git a/ios/Classes/CertificateSHAFingerprintTrustEvalator.swift b/ios/Classes/CertificateSHAFingerprintTrustEvalator.swift
+index 9e1c286..bedabac 100644
+--- a/ios/Classes/CertificateSHAFingerprintTrustEvalator.swift
++++ b/ios/Classes/CertificateSHAFingerprintTrustEvalator.swift
+@@ -21,34 +21,36 @@ final class CertificateSHAFingerprintTrustEvaluator: ServerTrustEvaluating {
+         SecTrustEvaluate(trust, &result)
+         
+         let isServerTrusted = (result == .unspecified || result == .proceed)
+-        guard isServerTrusted, let certificate = SecTrustGetCertificateAtIndex(trust, 0) else {
++        guard isServerTrusted else {
+             throw AFError.serverTrustEvaluationFailed(
+                 reason: .trustEvaluationFailed(error: nil)
+             )
+         }
+         
+-        let serverCertData = SecCertificateCopyData(certificate) as Data
+-        var serverCertSha = serverCertData.sha256().toHexString()
+-        
+-        if(type == "SHA1"){
+-            serverCertSha = serverCertData.sha1().toHexString()
+-        }
+-        
+-        var isSecure = false
+         let fps = self.pinnedFingerprints.compactMap { (val) -> String? in
+             val.replacingOccurrences(of: " ", with: "")
+         }
+         
+-        isSecure = fps.contains(where: { (value) -> Bool in
+-            value.caseInsensitiveCompare(serverCertSha) == .orderedSame
+-        })
++        let certCount = SecTrustGetCertificateCount(trust)
+         
+-        if !isSecure {
+-            throw AFError.serverTrustEvaluationFailed(
+-                reason: .noCertificatesFound
+-            )
++        for i in 0..<certCount {
++            guard let certificate = SecTrustGetCertificateAtIndex(trust, i) else { continue }
++            let certData = SecCertificateCopyData(certificate) as Data
++            var certHash = certData.sha256().toHexString()
++            
++            if type == "SHA1" {
++                certHash = certData.sha1().toHexString()
++            }
++            
++            if fps.contains(where: { $0.caseInsensitiveCompare(certHash) == .orderedSame }) {
++                return
++            }
+         }
+         
++        throw AFError.serverTrustEvaluationFailed(
++            reason: .noCertificatesFound
++        )
++        
+     }
+ }
+ 
+-- 
+2.34.1
+
